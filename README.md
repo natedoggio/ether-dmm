@@ -1,5 +1,9 @@
 # DMM cached torrents for Ether
 
+> **Requires a DMM sponsorship.** This plugin only works with your own Debrid
+> Media Manager sponsor key, which DMM gives to its sponsors. Without a key it
+> returns no results. It is not affiliated with DMM.
+
 A source plugin for [Ether](https://github.com/braedonsaunders/ether). When you
 open a movie or an episode, it asks Debrid Media Manager (DMM) which torrents
 its users already hold on Real-Debrid, AllDebrid or TorBox, and lists them

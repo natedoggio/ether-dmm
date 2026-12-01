@@ -1,6 +1,6 @@
 {
-  "summary": "Cached torrents from Debrid Media Manager, with your DMM sponsor key.",
-  "sponsor_key": "DMM sponsor key",
+  "summary": "Requires a DMM sponsor key. Cached torrents from Debrid Media Manager.",
+  "sponsor_key": "DMM sponsor key (required)",
   "sponsor_key_hint": "Your own key from DMM; Ether seals it and the plugin sends it only to DMM",
   "services": "Debrid services",
   "services_hint": "Which services the feed lists cached torrents for; choose TorBox only if your DMM account has a TorBox key",

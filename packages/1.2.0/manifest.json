@@ -2,7 +2,7 @@
   "id": "community.natedoggio.dmm",
   "version": "1.2.0",
   "name": "DMM cached torrents",
-  "description": "Finds torrents that Debrid Media Manager users hold on Real-Debrid, AllDebrid or TorBox, using your own DMM sponsor key, and can tell Ether which of your other torrents are cached.",
+  "description": "Requires a DMM sponsor key (DMM gives one to its sponsors). Finds torrents that Debrid Media Manager users hold on Real-Debrid, AllDebrid or TorBox, and can tell Ether which of your other torrents are cached.",
   "types": [
     "movie",
     "series"
