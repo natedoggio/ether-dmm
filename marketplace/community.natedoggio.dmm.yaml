@@ -1,0 +1,22 @@
+id: community.natedoggio.dmm
+name: "DMM cached torrents"
+summary: "Finds torrents that Debrid Media Manager users already hold on Real-Debrid, AllDebrid or TorBox, with your own DMM sponsor key."
+description: "Searches the cached torrent feed of Debrid Media Manager by IMDb id for movies and episodes, using your own DMM sponsor key. Each result says which of your chosen services hold it. Requests go only to debridmediamanager.com and stay within DMM's rate limits."
+kind: source
+category: sources
+repo: <repository URL>
+author: natedoggio
+license: MIT
+capabilities:
+  - stream_source
+permissions:
+  network:
+    - "debridmediamanager.com"
+  secrets:
+    - sponsorKey
+versions:
+  - version: 1.0.0
+    url: <release asset URL>
+    sha256: <sha256 of community.natedoggio.dmm-1.0.0.etherpkg>
+    releasedAt: "<release time, RFC 3339>"
+    minEther: 0.3.21

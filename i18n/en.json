@@ -1,0 +1,23 @@
+{
+  "summary": "Cached torrents from Debrid Media Manager, with your DMM sponsor key.",
+  "sponsor_key": "DMM sponsor key",
+  "sponsor_key_hint": "Your own key from DMM; Ether seals it and the plugin sends it only to DMM",
+  "services": "Debrid services",
+  "services_hint": "Which services the feed lists cached torrents for; choose TorBox only if your DMM account has a TorBox key",
+  "service_rd": "Real-Debrid",
+  "service_ad": "AllDebrid",
+  "service_tb": "TorBox",
+  "result_cap": "Results per search",
+  "result_cap_hint": "From 10 to 200; above 100 a search can cost a second feed request",
+  "feed_per_minute": "Feed requests a minute",
+  "feed_per_minute_hint": "From 1 to 20; DMM allows 20 a minute per sponsorship, so set fewer if other tools use your key",
+  "feed_url": "Feed address",
+  "feed_url_hint": "DMM's own address over https; no other host is allowed",
+  "share_hashes": "Send other sources' hashes to DMM",
+  "share_hashes_hint": "Off by default; when on, a Play sends info hashes of torrents from your other sources to DMM to ask which are cached",
+  "share_hashes_search_hint": "Off by default; when on, a search sends info hashes of torrents from your other sources to DMM to ask which are cached",
+  "include_private": "Include private tracker torrents",
+  "include_private_hint": "Off by default; when on, hashes of torrents from private trackers are sent to DMM too",
+  "availability_per_minute": "Availability checks a minute",
+  "availability_per_minute_hint": "From 1 to 25; DMM allows 25 a minute per address, so set fewer if other tools check from here"
+}
