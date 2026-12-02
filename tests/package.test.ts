@@ -74,12 +74,14 @@ describe("packages", () => {
     expect((g.ether.settings.fields as any[]).map((f) => f.key)).toEqual(s101.fields.map((f: any) => f.key));
   });
 
-  test("1.2.0 is 1.0.1 with 1.1.0's description and settings less the private switch, declaring only the search-time hints capability", () => {
+  test("1.2.0 is 1.0.1 with its own description and 1.1.0's settings less the private switch, declaring only the search-time hints capability", () => {
     expect(m120.ether.capabilities).toEqual(["stream_source", "debrid_cache_hints_search"]);
     expect(m120.ether.capabilities).not.toContain("debrid_cache_hints");
     const strip = (m: any) => ({ ...m, version: "", description: "", ether: { ...m.ether, capabilities: [] } });
     expect(strip(m120)).toEqual(strip(m101));
-    expect([m120.version, m120.description, m120.ether.stremio]).toEqual(["1.2.0", m11.description, true]);
+    expect([m120.version, m120.ether.stremio]).toEqual(["1.2.0", true]);
+    // Says first that a sponsor key is needed, then 1.1.0's description.
+    expect(m120.description).toStartWith("Requires a DMM sponsor key");
     // 1.1.0's settings without the private switch (Ether leaves private torrents out of a search ask);
     // only the first switch's hint says a search, not a Play, sends the hashes.
     const hint = (f: any) => (f.key === "shareHashes" ? { ...f, hint: "" } : f);

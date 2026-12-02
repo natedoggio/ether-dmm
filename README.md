@@ -104,11 +104,12 @@ call. When Ether gives less time, every limit shrinks to it. With `ether.stremio
 also lists the plugin's roles as it does an add-on's, and does not switch
 the plugin off after repeated failures; they still show in its health.
 
-Version 1.2.0 needs an Ether build with the `debrid_cache_hints_search`
-capability. It is 1.0.1 (the same searches and time limits) with 1.1.0's
+Version 1.2.0 needs Ether v0.3.29 or later (the `debrid_cache_hints_search`
+capability). It is 1.0.1 (the same searches and time limits) with 1.1.0's
 cache hints, asked at a different moment: Ether asks once per completed
-title search, before it ranks the results, and not when Play checks its
-shortlist. Ether asks
+title search, in the background, and not when Play checks its shortlist.
+The marks can therefore appear on a later look at a title's results rather
+than the first. Ether asks
 you to approve that capability when you install or update to 1.2.0.
 
 What changes for you, with "Send other sources' hashes to DMM" on: results
@@ -281,8 +282,8 @@ the live service, with a real key, before either is published.
 
 Needs Go and checkouts of Ether (for its `ether` command line tool). Version
 1.1.0 needs an Ether build with the `debrid_cache_hints` capability, version
-1.2.0 one with `debrid_cache_hints_search`; the released `ether` refuses that
-capability, so 1.2.0 is checked with a CLI of its own.
+1.2.0 one with `debrid_cache_hints_search` (Ether v0.3.29 or later). One
+v0.3.29 checkout serves for both.
 
 ```sh
 ETHER_SRC=/path/to/ether ETHER_HINT_SRC=/path/to/ether-with-search-hints scripts/build.sh
