@@ -30,6 +30,8 @@ export interface ParsedFeed {
   errorDescription?: string;
   /** The body is neither an RSS channel nor an <error>: not a feed at all. */
   notFeed?: boolean;
+  /** How many whole <item> elements the page held, titled or not (paging counts these, not the rows read). */
+  rawItems?: number;
   /** A whole document: it ends with `</channel></rss>`, was not cut at the size limit and closes every item it opens. */
   wellFormed?: boolean;
 }
@@ -115,6 +117,7 @@ export function parseTorznab(input: string): ParsedFeed {
   const out: ParsedFeed = { items: [] };
   const opened = (xml.match(/<item[\s>]/gi) ?? []).length;
   const closed = (xml.match(/<\/item>/gi) ?? []).length;
+  out.rawItems = closed;
   if ((input || "").length <= MAX_XML_CHARS && opened === closed && /<\/channel>\s*<\/rss>\s*$/i.test(xml)) out.wellFormed = true;
   const resp = /<(?:torznab|newznab):response\b([^>]*)\/?>/i.exec(xml);
   if (resp) {

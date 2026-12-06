@@ -12,12 +12,14 @@ export function install(
   cacheHints: boolean,
   timing: Timing = NATIVE_TIMING,
   hintsTiming: HintsTiming = PLAY_HINTS_TIMING,
+  seasonAnswers = false,
 ): { handle(req: RawRequest): MaybePromise<RawResponse> } {
   const dmm = createDmm({
     manifest: { ...manifest, ether: { ...manifest.ether, settings: schema } } as unknown as Manifest,
     cacheHints,
     timing,
     hintsTiming,
+    seasonAnswers,
   });
   const handle = (req: RawRequest): MaybePromise<RawResponse> => dmm.handle(req);
   const g = globalThis as Record<string, unknown>;

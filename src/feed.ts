@@ -188,6 +188,10 @@ export class StreamSet {
     return this.byHash.size;
   }
 
+  has(infoHash: string): boolean {
+    return this.byHash.has(infoHash);
+  }
+
   add(items: FeedItem[]): void {
     for (const it of items) {
       if (!it.infoHash) continue;
@@ -224,23 +228,32 @@ export type PageOutcome =
   | { kind: "ok"; feed: ParsedFeed }
   | { kind: "rate"; retryHeaders?: Record<string, string> }
   | { kind: "key"; code: string; scope: "all" | "tb"; description: string }
-  | { kind: "error"; message: string };
+  | {
+      kind: "error";
+      message: string;
+      /** DMM's HTTP status when it was not 200. */
+      status?: number;
+      /** DMM's Torznab error code, as sent (untrusted: never shown as is). */
+      errorCode?: string;
+      /** A 200 whose body was not a Torznab feed. */
+      notFeed?: boolean;
+    };
 
 /** Classifies one fetched page, as DMM's Torznab docs describe its answers. */
 export function readPage(res: { status: number; headers?: Record<string, string>; body?: string }): PageOutcome {
   if (res.status === 429) return { kind: "rate", retryHeaders: res.headers };
   // DMM answers credential errors as XML with HTTP 200; a 401/403 is read the same way in case.
   if (res.status === 401 || res.status === 403) return { kind: "key", code: String(res.status), scope: "all", description: "" };
-  if (res.status !== 200) return { kind: "error", message: `DMM answered HTTP ${res.status}.` };
+  if (res.status !== 200) return { kind: "error", message: `DMM answered HTTP ${res.status}.`, status: res.status };
   const feed = parseTorznab(res.body ?? "");
   if (feed.errorCode) {
     const description = feed.errorDescription ?? "";
     if (KEY_ERROR_CODES.has(feed.errorCode)) return { kind: "key", code: feed.errorCode, scope: "all", description };
     if (feed.errorCode === NO_PROVIDER_KEY_CODE) return { kind: "key", code: feed.errorCode, scope: "tb", description };
     if (feed.errorCode === RATE_ERROR_CODE) return { kind: "rate", retryHeaders: res.headers };
-    return { kind: "error", message: `DMM returned error ${feed.errorCode}.` };
+    return { kind: "error", message: `DMM returned error ${feed.errorCode}.`, errorCode: feed.errorCode };
   }
-  if (feed.notFeed) return { kind: "error", message: "DMM answered, but not with a Torznab feed." };
+  if (feed.notFeed) return { kind: "error", message: "DMM answered, but not with a Torznab feed.", notFeed: true };
   return { kind: "ok", feed };
 }
 

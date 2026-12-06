@@ -9,6 +9,8 @@ import manifest101 from "../packages/1.0.1/manifest.json";
 import schema101 from "../packages/1.0.1/settings.schema.json";
 import manifest120 from "../packages/1.2.0/manifest.json";
 import schema120 from "../packages/1.2.0/settings.schema.json";
+import manifest130 from "../packages/1.3.0/manifest.json";
+import schema130 from "../packages/1.3.0/settings.schema.json";
 import { ADDON_TIMING, NATIVE_TIMING } from "../src/feed.ts";
 import { PLAY_HINTS_TIMING, SEARCH_HINTS_TIMING } from "../src/hints.ts";
 import { createMockHostClient, type MockHostClient } from "../src/sdk/testing.ts";
@@ -98,7 +100,7 @@ export function jsonOk(doc: unknown): HostFetchResponse {
 }
 
 export function rig(
-  opts: { key?: string | null; settings?: Record<string, unknown>; poolSize?: number; version?: "1.0.0" | "1.0.1" | "1.1.0" | "1.2.0" } = {},
+  opts: { key?: string | null; settings?: Record<string, unknown>; poolSize?: number; version?: "1.0.0" | "1.0.1" | "1.1.0" | "1.2.0" | "1.3.0" } = {},
 ): Rig {
   const sent: Sent[] = [];
   const clock = { t: Date.UTC(2026, 10, 27, 12, 0, 0) };
@@ -135,11 +137,21 @@ export function rig(
         ? [manifest101, schema101]
         : v === "1.2.0"
           ? [manifest120, schema120]
-          : [manifest11, schema11];
+          : v === "1.3.0"
+            ? [manifest130, schema130]
+            : [manifest11, schema11];
   const manifest = { ...m, ether: { ...m.ether, settings: sc } } as unknown as Manifest;
-  const timing = v === "1.0.1" || v === "1.2.0" ? ADDON_TIMING : NATIVE_TIMING;
-  const hintsTiming = v === "1.2.0" ? SEARCH_HINTS_TIMING : PLAY_HINTS_TIMING;
-  const dmm = createDmm({ manifest, host, now: () => clock.t, cacheHints: v === "1.1.0" || v === "1.2.0", timing, hintsTiming });
+  const timing = v === "1.0.1" || v === "1.2.0" || v === "1.3.0" ? ADDON_TIMING : NATIVE_TIMING;
+  const hintsTiming = v === "1.2.0" || v === "1.3.0" ? SEARCH_HINTS_TIMING : PLAY_HINTS_TIMING;
+  const dmm = createDmm({
+    manifest,
+    host,
+    now: () => clock.t,
+    cacheHints: v === "1.1.0" || v === "1.2.0" || v === "1.3.0",
+    timing,
+    hintsTiming,
+    seasonAnswers: v === "1.3.0",
+  });
   r.call = async (method, path, body, headers) => {
     const res = await dmm.handle({ method, path, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     return res;

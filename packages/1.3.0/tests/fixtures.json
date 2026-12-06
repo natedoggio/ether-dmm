@@ -1,0 +1,161 @@
+{
+  "cases": [
+    {
+      "name": "configure accepts the defaults",
+      "method": "POST",
+      "path": "/ether/configure",
+      "body": {},
+      "wantStatus": 200,
+      "wantFields": {
+        "errors": {}
+      }
+    },
+    {
+      "name": "configure accepts TorBox only and a cap of 200",
+      "method": "POST",
+      "path": "/ether/configure",
+      "body": {
+        "services": [
+          "tb"
+        ],
+        "resultCap": 200
+      },
+      "wantStatus": 200,
+      "wantFields": {
+        "errors": {}
+      }
+    },
+    {
+      "name": "configure refuses a feed address on another host",
+      "method": "POST",
+      "path": "/ether/configure",
+      "body": {
+        "feedUrl": "https://feeds.example.org"
+      },
+      "wantStatus": 200,
+      "wantFields": {
+        "errors": {
+          "/feedUrl": "Use https://debridmediamanager.com with no path."
+        }
+      }
+    },
+    {
+      "name": "configure refuses plain http",
+      "method": "POST",
+      "path": "/ether/configure",
+      "body": {
+        "feedUrl": "http://debridmediamanager.com"
+      },
+      "wantStatus": 200,
+      "wantFields": {
+        "errors": {
+          "/feedUrl": "Use https://debridmediamanager.com with no path."
+        }
+      }
+    },
+    {
+      "name": "configure refuses an unknown service",
+      "method": "POST",
+      "path": "/ether/configure",
+      "body": {
+        "services": [
+          "rd",
+          "pm"
+        ]
+      },
+      "wantStatus": 200,
+      "wantFields": {
+        "errors": {
+          "/services": "Choose Real-Debrid, AllDebrid, TorBox or more than one."
+        }
+      }
+    },
+    {
+      "name": "configure refuses a cap above 200",
+      "method": "POST",
+      "path": "/ether/configure",
+      "body": {
+        "resultCap": 500
+      },
+      "wantStatus": 200,
+      "wantFields": {
+        "errors": {
+          "/resultCap": "must be at most 200"
+        }
+      }
+    },
+    {
+      "name": "a type it does not serve answers empty offline",
+      "method": "GET",
+      "path": "/stream/channel/tt0000001.json",
+      "wantStatus": 200,
+      "wantFields": {
+        "streams": []
+      }
+    },
+    {
+      "name": "an id without IMDb answers empty offline",
+      "method": "GET",
+      "path": "/stream/movie/tmdb:12345.json",
+      "wantStatus": 200,
+      "wantFields": {
+        "streams": []
+      }
+    },
+    {
+      "name": "a series id without an episode answers empty offline",
+      "method": "GET",
+      "path": "/stream/series/tt0000002:1.json",
+      "wantStatus": 200,
+      "wantFields": {
+        "streams": []
+      }
+    },
+    {
+      "name": "hints answer empty with the switch off and send nothing",
+      "method": "POST",
+      "path": "/ether/debrid/hints",
+      "body": {
+        "candidates": [
+          {
+            "infoHash": "0123456789abcdef0123456789abcdef01234567",
+            "private": false,
+            "providerKinds": [
+              "realdebrid",
+              "alldebrid"
+            ]
+          }
+        ]
+      },
+      "wantStatus": 200,
+      "wantFields": {
+        "cached": {}
+      }
+    },
+    {
+      "name": "hints answer empty for no candidates",
+      "method": "POST",
+      "path": "/ether/debrid/hints",
+      "body": {
+        "candidates": []
+      },
+      "wantStatus": 200,
+      "wantFields": {
+        "cached": {}
+      }
+    },
+    {
+      "name": "a season lookup answers empty offline with no key",
+      "method": "GET",
+      "path": "/stream/series/tt0000002:1:1.json",
+      "query": {
+        "season": "1",
+        "imdbId": "tt0000002"
+      },
+      "wantStatus": 200,
+      "wantFields": {
+        "streams": []
+      }
+    }
+  ]
+}

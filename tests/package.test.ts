@@ -11,6 +11,9 @@ import f101 from "../packages/1.0.1/tests/fixtures.json";
 import m120 from "../packages/1.2.0/manifest.json";
 import s120 from "../packages/1.2.0/settings.schema.json";
 import f120 from "../packages/1.2.0/tests/fixtures.json";
+import m130 from "../packages/1.3.0/manifest.json";
+import s130 from "../packages/1.3.0/settings.schema.json";
+import f130 from "../packages/1.3.0/tests/fixtures.json";
 import en from "../i18n/en.json";
 import { feedOrigin, normalizeSettings, validateSettings } from "../src/config.ts";
 import { rig } from "./helpers.ts";
@@ -18,6 +21,7 @@ import { handle as handle10 } from "../src/entry-1.0.0.ts";
 import { handle as handle11 } from "../src/entry-1.1.0.ts";
 import { handle as handle101 } from "../src/entry-1.0.1.ts";
 import { handle as handle120 } from "../src/entry-1.2.0.ts";
+import { handle as handle130 } from "../src/entry-1.3.0.ts";
 
 describe("packages", () => {
   test("1.0.0 and 1.1.0 differ only in version, description and the hints capability", () => {
@@ -102,6 +106,33 @@ describe("packages", () => {
     ]);
     expect((g.ether.settings.fields as any[]).map((f) => f.key)).toEqual(s120.fields.map((f: any) => f.key));
     const one = rig({ version: "1.2.0" });
+    await one.stream("movie", "tt0000001", { "X-Ether-Deadline": new Date(one.clock.t + 20_000).toISOString() });
+    expect(one.sent.map((s) => s.timeoutMs)).toEqual([8_000]);
+  });
+
+  test("1.3.0 is 1.2.0 with its own version and the season flag; same settings, 1.2.0's fixtures plus a season lookup", () => {
+    expect(m130.ether.contributes.source).toEqual({ ...m120.ether.contributes.source, season: true });
+    const strip = (m: any) => ({ ...m, version: "", ether: { ...m.ether, contributes: {} } });
+    expect(strip(m130)).toEqual(strip(m120));
+    expect(m130.version).toBe("1.3.0");
+    expect(s130).toEqual(s120);
+    expect(f130.cases.slice(0, f120.cases.length)).toEqual(f120.cases);
+    expect(f130.cases.slice(f120.cases.length)).toMatchObject([
+      { method: "GET", path: "/stream/series/tt0000002:1:1.json", query: { season: "1" }, wantStatus: 200, wantFields: { streams: [] } },
+    ]);
+  });
+
+  test("1.3.0's bundle entry: its manifest with the season flag, the hints route, 1.0.1's search timing and season errors", async () => {
+    const r = await handle130({ method: "POST", path: "/ether/debrid/hints", body: JSON.stringify({ candidates: [] }) });
+    expect([r.status, r.body]).toEqual([200, { cached: {} }]);
+    const g = (await handle130({ method: "GET", path: "/manifest.json" })).body as any;
+    expect([g.version, g.ether.stremio, g.ether.capabilities, g.ether.contributes.source.season]).toEqual([
+      "1.3.0",
+      true,
+      ["stream_source", "debrid_cache_hints_search"],
+      true,
+    ]);
+    const one = rig({ version: "1.3.0" });
     await one.stream("movie", "tt0000001", { "X-Ether-Deadline": new Date(one.clock.t + 20_000).toISOString() });
     expect(one.sent.map((s) => s.timeoutMs)).toEqual([8_000]);
   });

@@ -134,6 +134,58 @@ adds nothing; it is never reported as not cached.
 Version 1.2.0 estimates same-key usage from DMM's replies. Other tools can
 spend capacity between replies. Earlier versions count only local requests.
 
+**Known limit with 1.3.0 on Ether v0.3.30 and v0.3.31.** With many indexers
+behind one Prowlarr, Ether's season drawer ("Pin a release for every
+episode") can run into its own 90-second timeout before any source's results
+are shown, this plugin's included: Prowlarr sends each indexer one request
+every two seconds and the drawer asks every indexer per episode. The
+plugin's season answer itself arrives in a few seconds. Ether's fix
+(per-indexer queueing, season packs first, a 45-second drawer that returns
+what it has) is announced for the release after v0.3.31; see
+braedonsaunders/ether#1182. Single-episode and movie searches are not
+affected. A season lookup that DMM interrupts, or that would use the
+requests kept back for episode and movie lookups (for example a second
+season opened within the same minute), answers "temporarily unavailable"
+(HTTP 503) instead of a partial season; open the drawer again a minute later.
+
+Version 1.3.0 needs Ether v0.3.30 or later. It is 1.2.0 that also declares
+`ether.contributes.source.season`. Ether's "Pin a release for every
+episode" then asks it the season lookup once and fills every episode row
+from that answer, instead of asking per episode. In 1.3.0 a season lookup
+reads the whole season: the season page (kept or fetched), then DMM's
+further pages of 100 requested together, as many as its result total says
+are left, and one more at a time while the last page comes back full
+(counting every item DMM sent). DMM's total only sizes the requests: it can
+be low, and with several services it grows from page to page, so a short
+page is the season's end. A season of five full pages takes about two page
+times. It stops at 500 rows (five feed requests); a season with more is
+answered from its first 500. Each group of pages starts only if it leaves
+max(4, a quarter of "Feed requests a minute") requests in the minute for
+episode and movie lookups. A whole season is kept in the plugin's memory
+for five minutes, so a reopened drawer or another profile sends nothing.
+The result cap applies per episode, not to the whole answer (packs, and
+releases naming no episode of the season, each have a cap of the same
+size); a release naming several episodes is kept only while each of them
+has room. Single episodes and packs come as DMM names them; a row that
+carries the sponsor key anywhere is dropped. DMM lists torrents, not their
+files, so no stream claims a file: Ether reads each release's season and
+episode numbers from its name. A season that cannot be read whole is one
+error, never a part of it: 503 `rate_limited` for a rate limit (DMM's 429,
+the minute's budget or the reserve), 503 `upstream_unavailable` for a
+failure or a timeout on any page or too little time left, 502 `auth` for a
+refused key and 502 `invalid_settings` when Ether blocks DMM's host because
+it is also set up as an indexer. None carries Retry-After, so Ether neither
+pauses the plugin's other lookups nor keeps the failed answer. A title DMM
+does not know (HTTP 404, Torznab error 300, or a feed with no rows) answers
+an empty list. Error texts in 1.3.0 (health, the settings test, these
+errors) are fixed words; nothing DMM wrote, not even its error code when
+the plugin does not know it, is passed on. Episode and movie lookups, a
+missing key and a pool other than 1 answer as in 1.2.0. The manifest has no
+field for a minimum Ether version, so an older Ether installs 1.3.0 too: it
+ignores the flag and asks per episode as with 1.2.0; its season-pack lookup
+then gets the season answer above, can send up to five feed requests, and
+shows the errors above instead of an empty answer.
+
 If Ether cannot read the plugin's settings, the plugin sends nothing (a
 search gets no DMM results, the settings test fails and health says why)
 rather than fall back to the default services and limits.
@@ -225,7 +277,8 @@ working connection.
 ## Known limit: the console season view
 
 Ether queues eligible episodes, runs up to four episode searches at once and
-starts a separate pack search. With one plugin instance (the pool of 1 the
+starts a separate pack search (with 1.3.0 on Ether v0.3.30 or later, the
+drawer asks this plugin once for the season instead). With one plugin instance (the pool of 1 the
 limiter needs), the calls wait for each other, and later ones can report
 "plugin is busy" and get no DMM results that time. Play asks for one episode
 but shares the plugin instance, so it can meet contention.
@@ -283,10 +336,14 @@ the live service, with a real key, before either is published.
 Needs Go and checkouts of Ether (for its `ether` command line tool). Version
 1.1.0 needs an Ether build with the `debrid_cache_hints` capability, version
 1.2.0 one with `debrid_cache_hints_search` (Ether v0.3.29 or later). One
-v0.3.29 checkout serves for both.
+v0.3.29 checkout serves for both. Version 1.3.0 needs one with both
+`debrid_cache_hints_search` and `source.season` (Ether v0.3.30 or later); a
+v0.3.30 checkout serves for all three.
 
 ```sh
-ETHER_SRC=/path/to/ether ETHER_HINT_SRC=/path/to/ether-with-search-hints scripts/build.sh
+ETHER_SRC=/path/to/ether ETHER_HINT_SRC=/path/to/ether-with-search-hints \
+  ETHER_SEASON_SRC=/path/to/ether-v0.3.30 scripts/build.sh
+VERSIONS=1.3.0 ETHER_SEASON_SRC=... scripts/build.sh   # only the versions named
 ```
 
 This builds `ether` from each checkout into `build/bin` (`ether` from

@@ -606,6 +606,18 @@ export class Limiter {
     }
   }
 
+  /**
+   * How many feed requests could be reserved now (1.3.0's season reserve):
+   * the minute's and the burst's room left, 0 while DMM's pause holds.
+   * Reads only; never writes. Throws when the record cannot be read.
+   */
+  async feedRoom(host: LimiterHost, now: number, perMinute: number): Promise<number> {
+    const { c } = await this.readCounters(host, now);
+    if (c.fb > now) return 0;
+    const left = (win: number, limit: number) => limit - c.f.filter((e) => expiry(e[0], e[1], win) > now).length;
+    return Math.max(0, Math.min(left(this.win, this.cap("feed", perMinute)), left(BURST_WINDOW_MS, FEED_PER_BURST)));
+  }
+
   /** What health reports, DMM's unwritten readings included. Reads only; never writes. */
   async status(host: LimiterHost, id: string, now: number, feedPerMinute: number): Promise<LimiterStatus> {
     let c: Counters;

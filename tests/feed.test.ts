@@ -22,7 +22,7 @@ describe("torznab reader", () => {
 
   test("a live-layout item with a {imdb-tt…} title keeps its hash from guid, infohash and magnet alike", () => {
     const f = parseTorznab(xmlFeed([xmlItem({ title: "Neutral.Show.S01E02.1080p.WEB-GRP {imdb-tt0000002}", hash: hash(3), size: 77, cachedOn: "ad" })], 9, 0));
-    expect(f).toEqual({ total: 9, wellFormed: true, items: [{ title: "Neutral.Show.S01E02.1080p.WEB-GRP {imdb-tt0000002}", infoHash: hash(3), size: 77, cachedOn: "ad" }] });
+    expect(f).toEqual({ total: 9, rawItems: 1, wellFormed: true, items: [{ title: "Neutral.Show.S01E02.1080p.WEB-GRP {imdb-tt0000002}", infoHash: hash(3), size: 77, cachedOn: "ad" }] });
   });
 
   test("size from an enclosure, hash from an infohash attribute or a base32 magnet, entities and CDATA", () => {

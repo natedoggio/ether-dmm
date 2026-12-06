@@ -7,7 +7,7 @@
 // other episodes (and Ether's season search) are answered from it.
 
 import type { Service } from "./config.ts";
-import { feedPath, stripTitle } from "./feed.ts";
+import { feedPath, stripTitle, type StreamSet } from "./feed.ts";
 import { sha256Hex } from "./sha256.ts";
 import type { FeedItem, ParsedFeed } from "./torznab.ts";
 
@@ -253,11 +253,73 @@ export function seasonRowsFor(rows: FeedItem[], season: number, episode: number)
   return { hits, packs };
 }
 
+/**
+ * The most rows a season answer (1.3.0) reads and answers: five pages of
+ * 100. A season with more is answered from its first 500 rows.
+ */
+export const SEASON_MAX_ROWS = 500;
+
+/**
+ * What a season-page row counts against in a season answer (1.3.0): one
+ * slot per episode of `season` it names (`e7`), "pack" for a pack covering
+ * the season (as seasonRowKind reads one), or "other" for anything else
+ * (another season, a part of a season, a title that cannot be read safely).
+ */
+export function seasonRowSlots(title: string, season: number): string[] {
+  const r = readTitle(stripTitle(title));
+  if (r.bad) return ["other"];
+  if (r.spans.length > 0) {
+    const eps = new Set<number>();
+    for (const [s, a, b] of r.spans) if (s === season) for (let e = a; e <= b; e++) eps.add(e);
+    return eps.size > 0 ? [...eps].map((e) => `e${e}`) : ["other"];
+  }
+  if (!r.notPack && (r.seasons.size > 0 ? r.seasons.has(season) : r.seriesWide)) return ["pack"];
+  return ["other"];
+}
+
+/**
+ * Fills a season answer (1.3.0) with the result cap applied per episode, not
+ * across the season: each episode keeps up to `cap` releases, packs up to
+ * `cap` of their own and everything else up to `cap` too, and the whole
+ * answer at most SEASON_MAX_ROWS. A release naming several episodes is kept
+ * only while every one of them has room (Ether adds it to each episode's
+ * row), and counts for each. Rows already kept (same
+ * info hash) only add their cached services.
+ */
+export class SeasonPick {
+  private used = new Map<string, number>();
+
+  constructor(
+    private readonly set: StreamSet,
+    private readonly season: number,
+    private readonly cap: number,
+  ) {}
+
+  add(rows: FeedItem[]): void {
+    for (const row of rows) {
+      if (!row.infoHash) continue;
+      if (this.set.has(row.infoHash)) {
+        this.set.add([row]);
+        continue;
+      }
+      if (this.set.size >= SEASON_MAX_ROWS) continue;
+      const slots = seasonRowSlots(row.title, this.season);
+      if (!slots.every((k) => (this.used.get(k) ?? 0) < this.cap)) continue;
+      const before = this.set.size;
+      this.set.add([row]);
+      if (this.set.size === before) continue;
+      for (const k of slots) this.used.set(k, (this.used.get(k) ?? 0) + 1);
+    }
+  }
+}
+
 /** A season's first page as fetched: its rows before any cap, DMM's total, and the limit asked. */
 export interface SeasonPage {
   rows: FeedItem[];
   total?: number;
   limit: number;
+  /** The page's raw item count (ParsedFeed.rawItems), which may exceed its rows. */
+  raw?: number;
 }
 
 /**
@@ -299,7 +361,7 @@ export class SeasonCache {
 
   put(key: string, page: SeasonPage, now: number): void {
     this.pages.delete(key);
-    this.pages.set(key, { rows: page.rows, total: page.total, limit: page.limit, at: now });
+    this.pages.set(key, { rows: page.rows, total: page.total, limit: page.limit, raw: page.raw, at: now });
     while (this.pages.size > SEASON_CACHE_MAX) {
       const oldest = this.pages.keys().next().value;
       if (oldest === undefined) break;

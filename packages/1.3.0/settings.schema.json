@@ -1,0 +1,75 @@
+{
+  "fields": [
+    {
+      "key": "sponsorKey",
+      "kind": "secret",
+      "label": "$t:sponsor_key",
+      "hint": "$t:sponsor_key_hint"
+    },
+    {
+      "key": "services",
+      "kind": "multiSelect",
+      "label": "$t:services",
+      "hint": "$t:services_hint",
+      "default": [
+        "rd",
+        "ad"
+      ],
+      "options": [
+        {
+          "value": "rd",
+          "label": "$t:service_rd"
+        },
+        {
+          "value": "ad",
+          "label": "$t:service_ad"
+        },
+        {
+          "value": "tb",
+          "label": "$t:service_tb"
+        }
+      ]
+    },
+    {
+      "key": "resultCap",
+      "kind": "number",
+      "label": "$t:result_cap",
+      "hint": "$t:result_cap_hint",
+      "default": 100,
+      "min": 10,
+      "max": 200
+    },
+    {
+      "key": "feedPerMinute",
+      "kind": "number",
+      "label": "$t:feed_per_minute",
+      "hint": "$t:feed_per_minute_hint",
+      "default": 20,
+      "min": 1,
+      "max": 20
+    },
+    {
+      "key": "feedUrl",
+      "kind": "url",
+      "label": "$t:feed_url",
+      "hint": "$t:feed_url_hint",
+      "default": "https://debridmediamanager.com"
+    },
+    {
+      "key": "shareHashes",
+      "kind": "bool",
+      "label": "$t:share_hashes",
+      "hint": "$t:share_hashes_search_hint",
+      "default": false
+    },
+    {
+      "key": "availabilityPerMinute",
+      "kind": "number",
+      "label": "$t:availability_per_minute",
+      "hint": "$t:availability_per_minute_hint",
+      "default": 25,
+      "min": 1,
+      "max": 25
+    }
+  ]
+}

@@ -27,10 +27,11 @@ import {
   readPage,
   settingsReady,
   wantsNextPage,
+  type PageOutcome,
   type SearchTarget,
   type Timing,
 } from "./feed.ts";
-import { SeasonCache, cacheable, pageComplete, seasonCacheKey, seasonRowsFor } from "./season.ts";
+import { SEASON_MAX_ROWS, SeasonCache, SeasonPick, cacheable, pageComplete, seasonCacheKey, seasonRowsFor } from "./season.ts";
 import type { FeedItem, ParsedFeed } from "./torznab.ts";
 import { PLAY_HINTS_TIMING, SERVICE_TO_KIND, hintsEnd, hintsFetchMs, plan, readAvailability, type HintsTiming } from "./hints.ts";
 import {
@@ -60,6 +61,14 @@ export interface DmmOptions {
   timing?: Timing;
   /** How the cache-hints route is timed (hints.ts); 1.1.0 uses PLAY_HINTS_TIMING, 1.2.0 SEARCH_HINTS_TIMING. */
   hintsTiming?: HintsTiming;
+  /**
+   * 1.3.0 (ether.contributes.source.season): a season lookup that gets no
+   * rows because DMM refused it or failed answers one error status instead
+   * of an empty answer, so Ether's episode pin drawer reads the failure once
+   * for the whole season. A rate limit (DMM's or the minute's budget) stays
+   * an empty answer: a 429 would pause every lookup of the plugin at Ether.
+   */
+  seasonAnswers?: boolean;
   /** Clock in ms (tests replace it). */
   now?: () => number;
   /** Host client (tests pass the SDK mock host). */
@@ -69,6 +78,25 @@ export interface DmmOptions {
 export interface DmmPlugin {
   instance: PluginInstance<DmmSettings>;
   handle(req: RawRequest): MaybePromise<RawResponse>;
+}
+
+/**
+ * Why a lookup got nothing from DMM: a rate limit, a refused key, Ether
+ * blocking the request (DMM's host set up as an indexer), a timeout, DMM
+ * saying it has no such title (HTTP 404, Torznab 300), a failure that may
+ * pass (DMM unreachable, a 5xx, a page that is no feed, Torznab 900), or
+ * DMM rejecting the request otherwise. `message` is health's text.
+ */
+interface Failure {
+  why: "rate" | "key" | "block" | "timeout" | "miss" | "unavailable" | "error";
+  message: string;
+}
+
+/** A season lookup's failure as Ether reads an add-on's error (the SDK router answers its status, code and message). */
+interface SeasonError {
+  status: number;
+  code: string;
+  message: string;
 }
 
 /** Why the last search came back short, for health. Cleared by a search that works. */
@@ -141,6 +169,45 @@ function isIndexerBlock(e: unknown): boolean {
 
 const INDEXER_BLOCK = `Ether blocks this plugin's requests because ${DMM_HOST} is also set up as an indexer; remove that indexer to use the plugin.`;
 
+/** The feed without any row whose title, hash or cachedon holds `key` (1.3.0). */
+function withoutKey(feed: ParsedFeed, key: string): ParsedFeed {
+  if (!key) return feed;
+  const has = (v: string | undefined) => v !== undefined && v.includes(key);
+  const items = feed.items.filter((it) => !has(it.title) && !has(it.infoHash) && !has(it.cachedOn));
+  return items.length === feed.items.length ? feed : { ...feed, items };
+}
+
+/**
+ * Feed requests a season lookup (1.3.0) leaves in the minute for episode
+ * and film lookups before it reads past its first page.
+ */
+export function seasonReserve(feedPerMinute: number): number {
+  return Math.max(4, Math.ceil(feedPerMinute / 4));
+}
+
+/** Fixed words for DMM's Torznab error codes (1.3.0): what DMM sent is never shown. */
+const TORZNAB_TEXT: Record<string, string> = {
+  "200": "DMM said the search lacked a parameter (Torznab error 200).",
+  "201": "DMM said a search parameter was wrong (Torznab error 201).",
+  "202": "DMM does not offer this search (Torznab error 202).",
+  "203": "DMM does not offer this search (Torznab error 203).",
+  "300": "DMM has no such title (Torznab error 300).",
+  "900": "DMM reported an error of its own (Torznab error 900).",
+  "910": "DMM's API is turned off (Torznab error 910).",
+};
+const UNKNOWN_ERROR = "DMM returned an error this plugin does not know.";
+
+/**
+ * A page's error in fixed words (1.3.0): a known Torznab code's own text,
+ * any other code one fixed text, an HTTP status only as a number. Nothing
+ * DMM wrote is passed on.
+ */
+function fixedErrorText(out: Extract<PageOutcome, { kind: "error" }>): string {
+  if (out.errorCode !== undefined) return Object.hasOwn(TORZNAB_TEXT, out.errorCode) ? TORZNAB_TEXT[out.errorCode] : UNKNOWN_ERROR;
+  if (out.status !== undefined) return Number.isInteger(out.status) && out.status >= 100 && out.status <= 599 ? `DMM answered HTTP ${out.status}.` : "DMM answered with an HTTP error.";
+  return out.notFeed ? "DMM answered, but not with a Torznab feed." : UNKNOWN_ERROR;
+}
+
 function keyMessage(code: string, scope: KeyScope): string {
   return scope === "tb"
     ? `DMM has no TorBox key linked to your account (error ${code}), so every feed request that includes TorBox fails`
@@ -153,6 +220,9 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
   const hintsTiming = opts.hintsTiming ?? PLAY_HINTS_TIMING;
   const limiter = new Limiter({ marginMs: hintsTiming.rateHeaders ? TOKEN_MARGIN_MS : 0 });
   let problem: Problem | null = null;
+
+  /** A page's error as health and answers show it: 1.3.0 in fixed words only, earlier versions as before. */
+  const errorText = (out: Extract<PageOutcome, { kind: "error" }>): string => (opts.seasonAnswers ? fixedErrorText(out) : out.message);
 
   const note = (message: string): void => {
     problem = { message, at: now() };
@@ -185,6 +255,8 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     torbox: boolean;
     /** When everything must be done (feed.ts searchEnd). */
     end: number;
+    /** The limiter's last refusal of a reservation for this lookup. */
+    refused?: Refusal;
   }
 
   /** A sent request: DMM's answer, or the host's error for it. */
@@ -192,6 +264,8 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
 
   /** Season pages in this instance's memory (season.ts). */
   const seasons = new SeasonCache();
+  /** 1.3.0: whole seasons as read by a season lookup (every page), same keys and lifetime; only complete ones. */
+  const wholeSeasons = new SeasonCache();
   const seasonKey = (l: Lookup, imdb: string, season: number) => seasonCacheKey(l.key, l.s.feedUrl, l.s.services, imdb, season);
 
   /** DMM's own counters from these answers' headers, kept for the lane's next reservation (1.2.0; older versions ignore them). No KV here. */
@@ -212,6 +286,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
   async function reserve(l: Lookup): Promise<{ at: number } | null> {
     const adm = await limiter.reserveFeed(l.ctx.ether, l.id, now(), { perMinute: l.s.feedPerMinute, torbox: l.torbox });
     if (adm.ok) return adm;
+    l.refused = adm;
     if (adm.reason === "kv") note(refusalText(adm));
     return null;
   }
@@ -226,11 +301,11 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     }
   }
 
-  /** Both requests at once; each answer in order. */
-  async function fetchTwo(l: Lookup, urls: [string, string], timeoutMs: number): Promise<Answer[]> {
+  /** All requests at once (an episode's two, a season's further pages); each answer in order. */
+  async function fetchAll(l: Lookup, urls: string[], timeoutMs: number): Promise<Answer[]> {
     let got: HostFetchManyResult[];
     try {
-      got = await l.ctx.ether.http.fetchMany(urls.map((u) => feedRequest(l, u, timeoutMs)), { concurrency: 2 });
+      got = await l.ctx.ether.http.fetchMany(urls.map((u) => feedRequest(l, u, timeoutMs)), { concurrency: urls.length });
     } catch (e) {
       return urls.map(() => ({ error: e }));
     }
@@ -242,28 +317,80 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
   }
 
   /** Reads one answer as DMM documents them and applies the pauses it asks for: the feed, or why it failed (for health). */
-  async function read(l: Lookup, a: Answer): Promise<{ feed: ParsedFeed } | { fail: string }> {
+  async function read(l: Lookup, a: Answer): Promise<{ feed: ParsedFeed } | { fail: Failure }> {
     if ("error" in a) {
       const code = (a.error as { code?: unknown } | null)?.code;
-      return { fail: isIndexerBlock(a.error) ? INDEXER_BLOCK : code === "timeout" ? "DMM did not answer a search in time." : "Could not reach DMM." };
+      if (isIndexerBlock(a.error)) return { fail: { why: "block", message: INDEXER_BLOCK } };
+      return { fail: code === "timeout" ? { why: "timeout", message: "DMM did not answer a search in time." } : { why: "unavailable", message: "Could not reach DMM." } };
     }
     const out = readPage(a.res);
     switch (out.kind) {
       case "ok":
-        return { feed: out.feed };
+        // 1.3.0: a row that carries the sponsor key anywhere is dropped before it is kept or answered.
+        return { feed: opts.seasonAnswers ? withoutKey(out.feed, l.key) : out.feed };
       case "rate": {
-        if (counts(out.retryHeaders)) return { fail: "DMM answered that this minute's feed limit is used up." };
+        if (counts(out.retryHeaders)) return { fail: { why: "rate", message: "DMM answered that this minute's feed limit is used up." } };
         const until = now() + retryAfterMs(out.retryHeaders, now());
         await limiter.pauseRate(l.ctx.ether, ["feed"], until, now());
-        return { fail: `DMM asked to slow down; searches resume at ${clock(until)}.` };
+        return { fail: { why: "rate", message: `DMM asked to slow down; searches resume at ${clock(until)}.` } };
       }
       case "key": {
         const until = now() + KEY_ERROR_BACKOFF_MS;
         await limiter.pauseKey(l.ctx.ether, l.id, until, out.code, out.scope);
-        return { fail: `${keyMessage(out.code, out.scope)}; searches pause until ${clock(until)}.` };
+        return { fail: { why: "key", message: `${keyMessage(out.code, out.scope)}; searches pause until ${clock(until)}.` } };
       }
+      default: {
+        const miss = out.status === 404 || out.errorCode === "300";
+        const passing = (out.status ?? 0) >= 500 || out.notFeed === true || out.errorCode === "900";
+        return { fail: { why: miss ? "miss" : passing ? "unavailable" : "error", message: errorText(out) } };
+      }
+    }
+  }
+
+  /**
+   * A limiter refusal as a season lookup's failure (1.3.0): a refused key's
+   * pause is the key's error; DMM's pause, the minute's budget and a damaged
+   * record are a rate limit; storage that cannot be read a failure that may
+   * pass. A pool other than 1 is none: the plugin is not set up, and the
+   * lookup answers empty, as with no key.
+   */
+  function refusalFailure(r: Refusal): Failure | undefined {
+    switch (r.reason) {
+      case "key":
+        return { why: "key", message: refusalText(r) };
+      case "rate":
+      case "full":
+      case "state":
+        return { why: "rate", message: refusalText(r) };
+      case "kv":
+        return { why: "unavailable", message: refusalText(r) };
       default:
-        return { fail: out.message };
+        return undefined;
+    }
+  }
+
+  /**
+   * A season lookup's failure as one error answer (1.3.0), in the codes
+   * Ether reads (route_failure.go). A lookup that could not be completed is
+   * 503 with no Retry-After: `rate_limited` for a rate limit (DMM's 429, the
+   * minute's budget, the reserve kept for episode and film lookups),
+   * `upstream_unavailable` for a failure or a timeout on any page or the
+   * deadline cutting it short. Ether neither pauses the plugin's lookups nor
+   * keeps such an answer. A refused key stays 502 `auth`, Ether's own block
+   * 502 `invalid_settings`. A confirmed miss is none: an empty answer.
+   */
+  function seasonError(f: Failure): SeasonError | undefined {
+    switch (f.why) {
+      case "miss":
+        return undefined;
+      case "rate":
+        return { status: 503, code: "rate_limited", message: f.message };
+      case "key":
+        return { status: 502, code: "auth", message: f.message };
+      case "block":
+        return { status: 502, code: "invalid_settings", message: f.message };
+      default:
+        return { status: 503, code: "upstream_unavailable", message: f.message };
     }
   }
 
@@ -309,7 +436,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       counted("feed", [headersOf(answer)]);
       const got = await read(l, answer);
       if ("fail" in got) {
-        note(got.fail);
+        note(got.fail.message);
         break;
       }
       problem = null;
@@ -319,6 +446,161 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       offset += items.length;
       if (!wantsNextPage(items.length, limit, offset, got.feed.total, l.s.resultCap, set.size)) break;
     }
+  }
+
+  /**
+   * A season lookup in 1.3.0, the whole season's answer in Ether's episode
+   * pin drawer: the season page (kept or fetched), then DMM's further pages
+   * of 100 up to SEASON_MAX_ROWS, fetched together in waves. DMM's total only
+   * sizes a wave (it can be low and can grow from page to page); the season
+   * is read whole when every page asked for arrived and the last one by
+   * offset was not full, or the bound was reached. All or nothing: rows, or
+   * why the season could not be read whole. Only a miss on the first page
+   * answers no rows.
+   */
+  async function seasonLookup(l: Lookup, target: SearchTarget): Promise<{ rows: FeedItem[] } | { fail: Failure }> {
+    const season = target.season as number;
+    const ck = seasonKey(l, target.imdb, season);
+    const whole = wholeSeasons.get(ck, now());
+    if (whole) return { rows: whole.rows };
+    const cut = (): { fail: Failure } => ({ fail: { why: "timeout", message: "A season search ran out of time before DMM's last page." } });
+    // A page that is not a whole document (cut off mid-feed) leaves the season unread: interrupted.
+    const cutOff = (): { fail: Failure } => {
+      const message = "DMM's answer was cut off before the end of the feed.";
+      note(message);
+      return { fail: { why: "unavailable", message } };
+    };
+    const unreserve = (adms: Array<{ at: number }>) => {
+      for (const a of adms) limiter.complete("feed", a.at, 1, now()); // reserved, not sent
+    };
+
+    // The first page: kept (with its raw item count; without it a full page
+    // cannot be told from a short one, so it is fetched again) or fetched.
+    let rows: FeedItem[];
+    let raw: number;
+    let limit: number;
+    let total: number | undefined;
+    /** Whether every page read was a whole document (season.ts cacheable). */
+    let complete = true;
+    const kept = seasons.get(ck, now());
+    if (kept?.raw !== undefined) {
+      rows = kept.rows;
+      raw = kept.raw;
+      limit = kept.limit;
+      total = kept.total;
+    } else {
+      limit = PAGE_SIZE;
+      // A full first page may need a wave after it: keep time back for one when it fits.
+      const left = () => fetchCap(timing, l.end - now(), true);
+      if (left() < MIN_FETCH_MS) return cut();
+      const adm = await reserve(l);
+      if (!adm) {
+        // Health reads the limiter's refusals itself.
+        const f = l.refused && refusalFailure(l.refused);
+        return f ? { fail: f } : { rows: [] };
+      }
+      const timeoutMs = left();
+      if (timeoutMs < MIN_FETCH_MS) {
+        unreserve([adm]);
+        return cut();
+      }
+      const answer = await fetchOne(l, pageUrl(l.s.feedUrl, l.s.services, target, limit, 0), timeoutMs);
+      limiter.complete("feed", adm.at, 1, now());
+      counted("feed", [headersOf(answer)]);
+      const got = await read(l, answer);
+      if ("fail" in got) {
+        if (got.fail.why === "miss") {
+          // DMM has no such title: an answer, not a failure.
+          problem = null;
+          return { rows: [] };
+        }
+        note(got.fail.message);
+        return { fail: got.fail };
+      }
+      if (got.feed.wellFormed !== true) return cutOff();
+      problem = null;
+      rows = got.feed.items;
+      raw = got.feed.rawItems ?? rows.length;
+      total = got.feed.total;
+      if (cacheable(got.feed)) seasons.put(ck, { rows, total, limit, raw }, now());
+      else complete = false;
+    }
+    rows = [...rows];
+    /** DMM's raw items read, titled or not. */
+    let seen = raw;
+    /** Where the next page starts: every page so far was full. */
+    let next = limit;
+    // Paging counts DMM's raw items, titled or not: a page of 100 with a row
+    // left out is still full. A first page that is not full is the season.
+    let more = raw >= limit && next < SEASON_MAX_ROWS;
+
+    while (more) {
+      // The wave: up to DMM's total when it says more is there, else one
+      // page; never past the bound. A total that is low or drifts only
+      // sizes the wave: a full last page asks for the next one.
+      const upTo = Math.min(SEASON_MAX_ROWS, Math.max(next + PAGE_SIZE, total ?? 0));
+      const offsets: number[] = [];
+      for (let o = next; o < upTo; o += PAGE_SIZE) offsets.push(o);
+      if (l.end - now() < timing.secondPageMinLeftMs) return cut();
+      // Start the wave only if it leaves the reserve for episode and film lookups in this minute.
+      let room: number;
+      try {
+        room = await limiter.feedRoom(l.ctx.ether, now(), l.s.feedPerMinute);
+      } catch {
+        return { fail: { why: "unavailable", message: refusalText({ ok: false, reason: "kv" }) } };
+      }
+      if (room - offsets.length < seasonReserve(l.s.feedPerMinute)) {
+        return { fail: { why: "rate", message: "A season search needs more of this minute's DMM feed limit than is left beside what episode and movie searches keep." } };
+      }
+      const adms: Array<{ at: number }> = [];
+      for (let i = 0; i < offsets.length; i++) {
+        const adm = await reserve(l);
+        if (!adm) {
+          unreserve(adms);
+          const f = l.refused && refusalFailure(l.refused);
+          return f ? { fail: f } : { rows: [] };
+        }
+        adms.push(adm);
+      }
+      const last = offsets[offsets.length - 1];
+      // A wave that may not be the last keeps time back for one more when it fits.
+      const timeoutMs = fetchCap(timing, l.end - now(), last + PAGE_SIZE < SEASON_MAX_ROWS);
+      if ((timing.secondPageRecheck && l.end - now() < timing.secondPageMinLeftMs) || timeoutMs < MIN_FETCH_MS) {
+        unreserve(adms);
+        return cut();
+      }
+      const limits = offsets.map((o) => Math.min(PAGE_SIZE, SEASON_MAX_ROWS - o));
+      const urls = offsets.map((o, i) => pageUrl(l.s.feedUrl, l.s.services, target, limits[i], o));
+      const answers = offsets.length === 1 ? [await fetchOne(l, urls[0], timeoutMs)] : await fetchAll(l, urls, timeoutMs);
+      for (const a of adms) limiter.complete("feed", a.at, 1, now());
+      counted("feed", answers.map(headersOf));
+      // Every answer is read (each applies the pause it asks for); the first failure by offset answers.
+      const feeds: ParsedFeed[] = [];
+      let failed: Failure | undefined;
+      for (const a of answers) {
+        const got = await read(l, a);
+        if ("fail" in got) failed ??= got.fail;
+        else if (got.feed.wellFormed !== true) failed ??= { why: "unavailable", message: "DMM's answer was cut off before the end of the feed." };
+        else feeds.push(got.feed);
+      }
+      if (failed) {
+        note(failed.message);
+        // A later page DMM no longer knows: the season could not be read whole.
+        return { fail: failed.why === "miss" ? { why: "unavailable", message: failed.message } : failed };
+      }
+      problem = null;
+      feeds.forEach((feed, i) => {
+        rows.push(...feed.items);
+        if (!cacheable(feed)) complete = false;
+        seen += feed.rawItems ?? feed.items.length;
+        if (feed.total !== undefined) total = Math.max(total ?? 0, feed.total);
+        if (i === feeds.length - 1) raw = feed.rawItems ?? feed.items.length;
+      });
+      next = last + limits[limits.length - 1];
+      more = raw >= limits[limits.length - 1] && next < SEASON_MAX_ROWS;
+    }
+    if (complete) wholeSeasons.put(ck, { rows, total, limit: PAGE_SIZE, raw: seen }, now());
+    return { rows };
   }
 
   /**
@@ -355,7 +637,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
         const epUrl = pageUrl(l.s.feedUrl, l.s.services, target, Math.min(PAGE_SIZE, l.s.resultCap), 0);
         if (seasonAdm) {
           const seasonUrl = pageUrl(l.s.feedUrl, l.s.services, { type: "series", imdb: target.imdb, season }, PAGE_SIZE, 0);
-          answers = await fetchTwo(l, [epUrl, seasonUrl], timeoutMs);
+          answers = await fetchAll(l, [epUrl, seasonUrl], timeoutMs);
         } else {
           answers = [await fetchOne(l, epUrl, timeoutMs)];
         }
@@ -375,7 +657,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
         worked = true;
         set.add(got.feed.items);
       } else {
-        failure = got.fail;
+        failure = got.fail.message;
       }
     }
     if (seasonAnswer) {
@@ -383,9 +665,9 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       if ("feed" in got) {
         worked = true;
         seasonRows = got.feed.items;
-        if (cacheable(got.feed)) seasons.put(ck, { rows: seasonRows, total: got.feed.total, limit: PAGE_SIZE }, now());
+        if (cacheable(got.feed)) seasons.put(ck, { rows: seasonRows, total: got.feed.total, limit: PAGE_SIZE, raw: got.feed.rawItems }, now());
       } else {
-        failure ||= got.fail;
+        failure ||= got.fail.message;
       }
     }
     if (worked) problem = null;
@@ -407,8 +689,23 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     if (!key) return { streams: [] };
     const l: Lookup = { ctx, s, key, id: keyId(key), torbox: s.services.includes("tb"), end: searchEnd(timing, entry, deadlineAt(ctx)) };
     const set = new StreamSet(s.resultCap, s.services);
-    if (target.type === "series" && target.episode !== undefined && (target.season ?? 0) > 0) await episodeLookup(l, target, set);
-    else await pagedLookup(l, target, set);
+    if (target.type === "series" && target.episode !== undefined && (target.season ?? 0) > 0) {
+      await episodeLookup(l, target, set);
+    } else if (opts.seasonAnswers && target.type === "series" && target.episode === undefined) {
+      // A season lookup is the whole season's answer in Ether's episode pin
+      // drawer (1.3.0): the season read whole, or one error for all of it.
+      const got = await seasonLookup(l, target);
+      if ("fail" in got) {
+        const err = seasonError(got.fail);
+        if (err) throw err;
+        return { streams: [] };
+      }
+      const seasonSet = new StreamSet(SEASON_MAX_ROWS, s.services);
+      new SeasonPick(seasonSet, target.season as number, s.resultCap).add(got.rows);
+      return { streams: seasonSet.streams() };
+    } else {
+      await pagedLookup(l, target, set);
+    }
     return { streams: set.streams() };
   }
 
@@ -580,7 +877,8 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
             message: `DMM has no TorBox key linked to your account (error ${out.code}), so searches that include TorBox fail; link TorBox at DMM or turn TorBox off here. Real-Debrid, AllDebrid and the availability check are not affected.`,
           };
         }
-        const desc = safeDescription(out.description, key);
+        // 1.3.0 shows no text DMM wrote, not even with the key taken out.
+        const desc = opts.seasonAnswers ? "" : safeDescription(out.description, key);
         return { ok: false, message: `DMM refused the sponsor key (error ${out.code}${desc ? `: ${desc}` : ""}).` };
       }
       case "rate": {
@@ -594,7 +892,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
         return { ok: false, message: `DMM asked to slow down; try again in ${Math.ceil(wait / 1000)} s.` };
       }
       default:
-        return { ok: false, message: out.message };
+        return { ok: false, message: errorText(out) };
     }
   }
 
