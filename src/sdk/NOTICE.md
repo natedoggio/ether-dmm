@@ -7,6 +7,10 @@ The files in this folder are copied unchanged from the Ether repository
 runtime cannot resolve `node_modules`, so the plugin imports them by relative
 path and the bundle includes them.
 
+One field is taken from a later commit: `StreamResponse.incomplete` in
+`types.ts`, as Ether's `sdk/typescript/src/types.ts` has it from commit
+`b87283e3611269454efe4992cea308c0641a09e2` (in v0.3.32), for 1.3.1.
+
 The SDK package declares the MIT licence (`sdk/typescript/package.json`,
 `"license": "MIT"`); the files carry no notice of their own. `testing.ts` is
 used by the unit tests only and is not part of the bundle.

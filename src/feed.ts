@@ -95,7 +95,8 @@ export const NO_PROVIDER_KEY_CODE = "102";
 export const RATE_ERROR_CODE = "500";
 
 const TAG: Record<Service, string> = { rd: "RD", ad: "AD", tb: "TB" };
-const IMDB_SUFFIX = /\s*\{imdb-tt\d+\}\s*$/i;
+/** The `{imdb-tt…}` tag at the end of a DMM title (stripped from the shown title; 1.3.1 also reads its id). */
+export const IMDB_SUFFIX = /\s*\{imdb-tt\d+\}\s*$/i;
 
 export interface SearchTarget {
   type: "movie" | "series";

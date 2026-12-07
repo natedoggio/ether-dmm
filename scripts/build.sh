@@ -9,7 +9,7 @@
 # CLI checks 1.0.0 to 1.1.0, ETHER_HINT_SRC's (a checkout with the
 # debrid_cache_hints_search capability) checks 1.2.0, ETHER_SEASON_SRC's (one
 # with debrid_cache_hints_search and ether.contributes.source.season) checks
-# 1.3.0. VERSIONS="1.3.0" builds only the versions named, and only their
+# 1.3.0 and 1.3.1. VERSIONS="1.3.0" builds only the versions named, and only their
 # checkouts are needed. Each
 # version gets its own bundle (src/entry-<version>.ts). After packing, each
 # archive is unpacked and its fixtures run against the packed bundle.
@@ -21,7 +21,7 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT="$ROOT/build"
-VERSIONS="${VERSIONS:-1.0.0 1.0.1 1.1.0 1.2.0 1.3.0}"
+VERSIONS="${VERSIONS:-1.0.0 1.0.1 1.1.0 1.2.0 1.3.0 1.3.1}"
 ID=community.natedoggio.dmm
 
 wants() { case " $VERSIONS " in *" $1 "*) return 0 ;; esac; return 1; }
@@ -31,8 +31,8 @@ fi
 if wants 1.2.0; then
   : "${ETHER_HINT_SRC:?set ETHER_HINT_SRC to an Ether checkout with debrid_cache_hints_search (for 1.2.0)}"
 fi
-if wants 1.3.0; then
-  : "${ETHER_SEASON_SRC:?set ETHER_SEASON_SRC to an Ether checkout with debrid_cache_hints_search and source.season (v0.3.30 or later, for 1.3.0)}"
+if wants 1.3.0 || wants 1.3.1; then
+  : "${ETHER_SEASON_SRC:?set ETHER_SEASON_SRC to an Ether checkout with debrid_cache_hints_search and source.season (v0.3.30 or later, for 1.3.0 and 1.3.1)}"
 fi
 
 mkdir -p "$OUT/bin" "$OUT/dist"
@@ -50,15 +50,15 @@ if wants 1.2.0; then
   echo "== ether CLI for 1.2.0"
   (cd "$ETHER_HINT_SRC" && CGO_ENABLED=0 go build -trimpath -o "$OUT/bin/ether-hint" ./cmd/ether)
 fi
-if wants 1.3.0; then
-  echo "== ether CLI for 1.3.0"
+if wants 1.3.0 || wants 1.3.1; then
+  echo "== ether CLI for 1.3.0 and 1.3.1"
   (cd "$ETHER_SEASON_SRC" && CGO_ENABLED=0 go build -trimpath -o "$OUT/bin/ether-season" ./cmd/ether)
 fi
 
 for v in $VERSIONS; do
   ETHER="$OUT/bin/ether"
   if [ "$v" = 1.2.0 ]; then ETHER="$OUT/bin/ether-hint"; fi
-  if [ "$v" = 1.3.0 ]; then ETHER="$OUT/bin/ether-season"; fi
+  if [ "$v" = 1.3.0 ] || [ "$v" = 1.3.1 ]; then ETHER="$OUT/bin/ether-season"; fi
   echo "== $v: bundle"
   mkdir -p "$OUT/dist/$v"
   (cd "$ROOT/tools/bundle" && CGO_ENABLED=0 go run . "$ROOT" "src/entry-$v.ts" "$OUT/dist/$v/plugin.js")

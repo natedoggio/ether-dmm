@@ -134,20 +134,6 @@ adds nothing; it is never reported as not cached.
 Version 1.2.0 estimates same-key usage from DMM's replies. Other tools can
 spend capacity between replies. Earlier versions count only local requests.
 
-**Known limit with 1.3.0 on Ether v0.3.30 and v0.3.31.** With many indexers
-behind one Prowlarr, Ether's season drawer ("Pin a release for every
-episode") can run into its own 90-second timeout before any source's results
-are shown, this plugin's included: Prowlarr sends each indexer one request
-every two seconds and the drawer asks every indexer per episode. The
-plugin's season answer itself arrives in a few seconds. Ether's fix
-(per-indexer queueing, season packs first, a 45-second drawer that returns
-what it has) is announced for the release after v0.3.31; see
-braedonsaunders/ether#1182. Single-episode and movie searches are not
-affected. A season lookup that DMM interrupts, or that would use the
-requests kept back for episode and movie lookups (for example a second
-season opened within the same minute), answers "temporarily unavailable"
-(HTTP 503) instead of a partial season; open the drawer again a minute later.
-
 Version 1.3.0 needs Ether v0.3.30 or later. It is 1.2.0 that also declares
 `ether.contributes.source.season`. Ether's "Pin a release for every
 episode" then asks it the season lookup once and fills every episode row
@@ -185,6 +171,74 @@ field for a minimum Ether version, so an older Ether installs 1.3.0 too: it
 ignores the flag and asks per episode as with 1.2.0; its season-pack lookup
 then gets the season answer above, can send up to five feed requests, and
 shows the errors above instead of an empty answer.
+
+### Version 1.3.1: a partial season instead of an error
+
+Version 1.3.1 is 1.3.0 with one change, to the season lookup only. Ether
+v0.3.32 lets a source add `"incomplete": true` to a stream answer: Ether
+shows the streams, does not keep the answer and asks again next time.
+
+Where 1.3.0's season lookup reads its first page and then ends in a failure
+that may pass (DMM unreachable, a 5xx, not a feed, Torznab error 900, a page
+cut off mid-feed, a 429, a timeout, too little time left, the minute's
+budget or the reserve kept for episode and movie lookups), 1.3.1 answers the
+streams of the whole pages it did read, flagged incomplete, instead of
+1.3.0's 503.
+
+Which pages count:
+
+- Pages count from the first page, in order, and stop at the first gap.
+  Nothing after a gap is answered.
+- A page counts only if it arrived whole, is well-formed XML 1.0 and is
+  exactly in the shape of DMM's feed: one `rss` and `channel`, DMM's
+  namespaces, one `torznab:response` echoing the offset asked for, and items
+  holding only the fields DMM sends plus other plain RSS and Torznab text
+  fields. A page with comments, CDATA, processing instructions, a DOCTYPE,
+  foreign elements or entities beyond XML's five is a gap.
+- A page cut off anywhere is a gap and gives nothing, whatever whole items
+  it holds.
+- A page is a gap if 1.3.0's reader reads its total or items differently, if
+  its total differs from the first page's, or if it is short of a full page
+  without ending exactly at the total.
+- A page is a gap if an item names an IMDb id other than the show's, in a
+  Torznab `imdb`/`imdbid` attribute or element or in the title's
+  `{imdb-tt…}` tag. A malformed tag counts as another id.
+
+What stays as in 1.3.0:
+
+- Episode, movie and specials lookups, and every season lookup that 1.3.0
+  answers with a result or with a failure that will not pass (a refused key,
+  Ether's block, DMM rejecting a later page with a 4xx or a Torznab error
+  other than 900, a pool other than 1).
+- The requests sent, what is kept and for how long, and what is logged:
+  1.3.1 logs nothing 1.3.0 does not.
+- The page checks run only after 1.3.0's own answer is settled, and only
+  where that answer is a 503 that may pass. Any fault in them gives 1.3.0's
+  answer. With no stream among the counted rows the answer is 1.3.0's error.
+- A flagged answer is never kept as the whole season.
+- The flag is sent only to an Ether that reads it. Ether v0.3.32 sends
+  `hostApiVersion` 2 with each call and older Ether none; without it 1.3.1
+  answers and sends exactly as 1.3.0.
+
+Known limits of 1.3.1:
+
+- The check for another title reads the id attributes, the id elements and
+  the title tag. An id that appears only in a magnet's display name or in an
+  item's link is not read. Such a row is one DMM's feed itself returned, and
+  1.3.0 shows the same row whenever the whole season loads.
+- Checking the pages takes a few milliseconds on a large page, on lookups
+  where 1.3.0 answers a 503 that may pass. A season opened again within those
+  few milliseconds of the five-minute mark can ask DMM for the first page
+  again where 1.3.0 would reuse the one it kept.
+- To judge a first page kept from an earlier lookup, 1.3.1 keeps a reference
+  to that page's answer beside 1.3.0's state, for as long as 1.3.0 keeps the
+  page. Nothing 1.3.0 does reads it.
+- Where one batch of pages holds both a failure that may pass and one that
+  will not, 1.3.1 answers the one that will not (a refused key or Ether's
+  block first), where 1.3.0 answers 503.
+- The partial answer has been tested against generated and hand-made pages,
+  not yet seen on a live DMM failure. If DMM's real feed carries a field the
+  check does not know, the page is a gap and 1.3.1 behaves as 1.3.0.
 
 If Ether cannot read the plugin's settings, the plugin sends nothing (a
 search gets no DMM results, the settings test fails and health says why)
@@ -338,7 +392,8 @@ Needs Go and checkouts of Ether (for its `ether` command line tool). Version
 1.2.0 one with `debrid_cache_hints_search` (Ether v0.3.29 or later). One
 v0.3.29 checkout serves for both. Version 1.3.0 needs one with both
 `debrid_cache_hints_search` and `source.season` (Ether v0.3.30 or later); a
-v0.3.30 checkout serves for all three.
+v0.3.30 checkout serves for all three. Version 1.3.1 is checked with the
+same `ETHER_SEASON_SRC` (the CLI does not read the `incomplete` field).
 
 ```sh
 ETHER_SRC=/path/to/ether ETHER_HINT_SRC=/path/to/ether-with-search-hints \

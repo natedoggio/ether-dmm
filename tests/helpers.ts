@@ -11,6 +11,8 @@ import manifest120 from "../packages/1.2.0/manifest.json";
 import schema120 from "../packages/1.2.0/settings.schema.json";
 import manifest130 from "../packages/1.3.0/manifest.json";
 import schema130 from "../packages/1.3.0/settings.schema.json";
+import manifest131 from "../packages/1.3.1/manifest.json";
+import schema131 from "../packages/1.3.1/settings.schema.json";
 import { ADDON_TIMING, NATIVE_TIMING } from "../src/feed.ts";
 import { PLAY_HINTS_TIMING, SEARCH_HINTS_TIMING } from "../src/hints.ts";
 import { createMockHostClient, type MockHostClient } from "../src/sdk/testing.ts";
@@ -33,6 +35,8 @@ export interface Rig {
   sent: Sent[];
   settings: Record<string, unknown>;
   clock: { t: number };
+  /** The hostApiVersion sent with each call (undefined: none); tests may change it between calls. */
+  hostApi?: number;
   /** Answers each outbound request; default: an empty feed. */
   reply: (req: Sent) => HostFetchResponse;
   call(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<RawResponse>;
@@ -100,7 +104,7 @@ export function jsonOk(doc: unknown): HostFetchResponse {
 }
 
 export function rig(
-  opts: { key?: string | null; settings?: Record<string, unknown>; poolSize?: number; version?: "1.0.0" | "1.0.1" | "1.1.0" | "1.2.0" | "1.3.0" } = {},
+  opts: { key?: string | null; settings?: Record<string, unknown>; poolSize?: number; version?: "1.0.0" | "1.0.1" | "1.1.0" | "1.2.0" | "1.3.0" | "1.3.1"; hostApi?: number | null; create?: typeof createDmm } = {},
 ): Rig {
   const sent: Sent[] = [];
   const clock = { t: Date.UTC(2026, 10, 27, 12, 0, 0) };
@@ -139,21 +143,28 @@ export function rig(
           ? [manifest120, schema120]
           : v === "1.3.0"
             ? [manifest130, schema130]
-            : [manifest11, schema11];
+            : v === "1.3.1"
+              ? [manifest131, schema131]
+              : [manifest11, schema11];
   const manifest = { ...m, ether: { ...m.ether, settings: sc } } as unknown as Manifest;
-  const timing = v === "1.0.1" || v === "1.2.0" || v === "1.3.0" ? ADDON_TIMING : NATIVE_TIMING;
-  const hintsTiming = v === "1.2.0" || v === "1.3.0" ? SEARCH_HINTS_TIMING : PLAY_HINTS_TIMING;
-  const dmm = createDmm({
+  const season = v === "1.3.0" || v === "1.3.1";
+  const timing = v === "1.0.1" || v === "1.2.0" || season ? ADDON_TIMING : NATIVE_TIMING;
+  const hintsTiming = v === "1.2.0" || season ? SEARCH_HINTS_TIMING : PLAY_HINTS_TIMING;
+  const dmm = (opts.create ?? createDmm)({
     manifest,
     host,
     now: () => clock.t,
-    cacheHints: v === "1.1.0" || v === "1.2.0" || v === "1.3.0",
+    cacheHints: v === "1.1.0" || v === "1.2.0" || season,
     timing,
     hintsTiming,
-    seasonAnswers: v === "1.3.0",
+    seasonAnswers: season,
+    incompleteAnswers: v === "1.3.1",
   });
+  // Ether v0.3.32 sends hostApiVersion 2 with every hosted call; 0.3.31 and older send none. 1.3.1 tests default to 2.
+  r.hostApi = opts.hostApi === null ? undefined : (opts.hostApi ?? (v === "1.3.1" ? 2 : undefined));
   r.call = async (method, path, body, headers) => {
-    const res = await dmm.handle({ method, path, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const req = { method, path, headers, body: body === undefined ? undefined : JSON.stringify(body) };
+    const res = await dmm.handle(r.hostApi === undefined ? req : { ...req, hostApiVersion: r.hostApi });
     return res;
   };
   r.stream = (type, id, headers) => r.call("GET", `/stream/${type}/${encodeURIComponent(id)}.json`, undefined, headers);

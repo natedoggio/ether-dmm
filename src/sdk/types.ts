@@ -1644,6 +1644,8 @@ export interface StreamRequest {
 
 export interface StreamResponse {
   streams: StreamItem[];
+  /** The upstream answered only part of what it holds: Ether shows the streams but does not keep the answer as final and asks again next time. Older Ether ignores it. */
+  incomplete?: boolean;
 }
 
 /** GET /ether/open/{streamId}. For a release answered on a category search, `file` or `fileIndex` name the file to open (from `releaseFiles`); neither lets the plugin choose. */

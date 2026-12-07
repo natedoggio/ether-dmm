@@ -320,6 +320,15 @@ export interface SeasonPage {
   limit: number;
   /** The page's raw item count (ParsedFeed.rawItems), which may exceed its rows. */
   raw?: number;
+  /**
+   * 1.3.1, set only on a page a call from an Ether that reads the flag
+   * stored (right after the put, so the entry's time and place are 1.3.0's):
+   * the host's answer the page was read from, as it was (a reference; nothing
+   * is read from it then). A later marked lookup that ends in a failure that
+   * may pass judges it then; only a "full" verdict lets a flagged season
+   * answer start from this page. Never read by anything 1.3.0 does.
+   */
+  first?: unknown;
 }
 
 /**
@@ -359,13 +368,16 @@ export class SeasonCache {
     return p;
   }
 
-  put(key: string, page: SeasonPage, now: number): void {
+  /** Keeps the page as 1.3.0 does; returns the entry kept (1.3.1 may then set its `first`, nothing else). */
+  put(key: string, page: SeasonPage, now: number): SeasonPage {
     this.pages.delete(key);
-    this.pages.set(key, { rows: page.rows, total: page.total, limit: page.limit, raw: page.raw, at: now });
+    const entry = { rows: page.rows, total: page.total, limit: page.limit, raw: page.raw, at: now };
+    this.pages.set(key, entry);
     while (this.pages.size > SEASON_CACHE_MAX) {
       const oldest = this.pages.keys().next().value;
       if (oldest === undefined) break;
       this.pages.delete(oldest);
     }
+    return entry;
   }
 }

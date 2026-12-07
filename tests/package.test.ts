@@ -14,6 +14,9 @@ import f120 from "../packages/1.2.0/tests/fixtures.json";
 import m130 from "../packages/1.3.0/manifest.json";
 import s130 from "../packages/1.3.0/settings.schema.json";
 import f130 from "../packages/1.3.0/tests/fixtures.json";
+import m131 from "../packages/1.3.1/manifest.json";
+import s131 from "../packages/1.3.1/settings.schema.json";
+import f131 from "../packages/1.3.1/tests/fixtures.json";
 import en from "../i18n/en.json";
 import { feedOrigin, normalizeSettings, validateSettings } from "../src/config.ts";
 import { rig } from "./helpers.ts";
@@ -22,6 +25,7 @@ import { handle as handle11 } from "../src/entry-1.1.0.ts";
 import { handle as handle101 } from "../src/entry-1.0.1.ts";
 import { handle as handle120 } from "../src/entry-1.2.0.ts";
 import { handle as handle130 } from "../src/entry-1.3.0.ts";
+import { handle as handle131 } from "../src/entry-1.3.1.ts";
 
 describe("packages", () => {
   test("1.0.0 and 1.1.0 differ only in version, description and the hints capability", () => {
@@ -135,6 +139,21 @@ describe("packages", () => {
     const one = rig({ version: "1.3.0" });
     await one.stream("movie", "tt0000001", { "X-Ether-Deadline": new Date(one.clock.t + 20_000).toISOString() });
     expect(one.sent.map((s) => s.timeoutMs)).toEqual([8_000]);
+  });
+
+  test("1.3.1 is 1.3.0 with its own version: same manifest otherwise, settings and fixtures", () => {
+    expect({ ...m131, version: "" }).toEqual({ ...m130, version: "" });
+    expect(m131.version).toBe("1.3.1");
+    expect(s131).toEqual(s130);
+    expect(f131).toEqual(f130);
+  });
+
+  test("1.3.1's bundle entry: its manifest; offline with no key an empty answer without the flag", async () => {
+    const g = (await handle131({ method: "GET", path: "/manifest.json" })).body as any;
+    expect([g.version, g.ether.capabilities, g.ether.contributes.source.season]).toEqual(["1.3.1", ["stream_source", "debrid_cache_hints_search"], true]);
+    // No key offline: the plugin is not set up, so no flag, as in 1.3.0.
+    const res = await handle131({ method: "GET", path: "/stream/movie/tt0000001.json" });
+    expect([res.status, res.body]).toEqual([200, { streams: [] }]);
   });
 
   test("1.0.0 fixtures include a direct hints POST answering 404", () => {

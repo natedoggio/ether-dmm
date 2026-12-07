@@ -1,0 +1,73 @@
+{
+  "id": "community.natedoggio.dmm",
+  "version": "1.3.1",
+  "name": "DMM cached torrents",
+  "description": "Requires a DMM sponsor key (DMM gives one to its sponsors). Finds torrents that Debrid Media Manager users hold on Real-Debrid, AllDebrid or TorBox, and can tell Ether which of your other torrents are cached.",
+  "types": [
+    "movie",
+    "series"
+  ],
+  "idPrefixes": [
+    "tt"
+  ],
+  "resources": [
+    {
+      "name": "stream",
+      "types": [
+        "movie",
+        "series"
+      ],
+      "idPrefixes": [
+        "tt"
+      ]
+    }
+  ],
+  "ether": {
+    "protocol": 1,
+    "kind": "source",
+    "stremio": true,
+    "capabilities": [
+      "stream_source",
+      "debrid_cache_hints_search"
+    ],
+    "summary": "$t:summary",
+    "author": {
+      "name": "natedoggio"
+    },
+    "license": "MIT",
+    "icon": "assets/icon.svg",
+    "runtime": {
+      "kind": "hosted",
+      "entry": "dist/plugin.js",
+      "limits": {
+        "poolSize": 1
+      }
+    },
+    "permissions": {
+      "network": [
+        "debridmediamanager.com"
+      ],
+      "secrets": [
+        "sponsorKey"
+      ]
+    },
+    "settings": {
+      "$ref": "settings.schema.json"
+    },
+    "strings": {
+      "en": "i18n/en.json"
+    },
+    "contributes": {
+      "source": {
+        "class": "indexer",
+        "abilities": [
+          "search"
+        ],
+        "limits": {
+          "searchPerHour": 600
+        },
+        "season": true
+      }
+    }
+  }
+}

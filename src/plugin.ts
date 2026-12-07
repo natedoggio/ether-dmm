@@ -30,9 +30,11 @@ import {
   type PageOutcome,
   type SearchTarget,
   type Timing,
+  IMDB_SUFFIX,
 } from "./feed.ts";
-import { SEASON_MAX_ROWS, SeasonCache, SeasonPick, cacheable, pageComplete, seasonCacheKey, seasonRowsFor } from "./season.ts";
-import type { FeedItem, ParsedFeed } from "./torznab.ts";
+import { SEASON_MAX_ROWS, SeasonCache, SeasonPick, cacheable, pageComplete, seasonCacheKey, seasonRowsFor, type SeasonPage } from "./season.ts";
+import { parseTorznab, type FeedItem, type ParsedFeed } from "./torznab.ts";
+import { strictCheck, type RawItem } from "./strict.ts";
 import { PLAY_HINTS_TIMING, SERVICE_TO_KIND, hintsEnd, hintsFetchMs, plan, readAvailability, type HintsTiming } from "./hints.ts";
 import {
   KEY_ERROR_BACKOFF_MS,
@@ -69,6 +71,17 @@ export interface DmmOptions {
    * an empty answer: a 429 would pause every lookup of the plugin at Ether.
    */
   seasonAnswers?: boolean;
+  /**
+   * 1.3.1 (Ether v0.3.32), season lookups only: where 1.3.0 ends after its
+   * first page in a failure that may pass (a 5xx, DMM unreachable, not a
+   * feed, a cut page, 429, a timeout, the deadline, the minute's budget or
+   * reserve), the streams of the intact pages this lookup read before the
+   * first gap (`prefix`) are answered with `"incomplete": true` instead of
+   * 1.3.0's 503. Ether shows them and asks again next time; 1.3.0's 503 was
+   * not kept either. Only when Ether sends hostApiVersion 2 or later; every
+   * other answer, and every lookup on an older Ether, is 1.3.0's.
+   */
+  incompleteAnswers?: boolean;
   /** Clock in ms (tests replace it). */
   now?: () => number;
   /** Host client (tests pass the SDK mock host). */
@@ -135,6 +148,28 @@ function settingsUnread(ctx: PluginContext<DmmSettings>): boolean {
 const SETTINGS_UNREAD = "Ether could not read this plugin's settings, so nothing is sent to DMM.";
 
 /**
+ * The header 1.3.1's handler carries Ether's hostApiVersion in (the vendored
+ * SDK router does not pass it to a route). Set only from the call; one sent
+ * by anyone else is removed.
+ */
+const HOST_API_HEADER = "x-dmm-host-api-version";
+
+/** Whether the calling Ether reads `"incomplete": true`: hostApiVersion 2 came with v0.3.32, the release that added it. */
+function hostReadsIncomplete(ctx: PluginContext<DmmSettings>): boolean {
+  try {
+    for (const [k, v] of Object.entries(ctx.headers ?? {})) if (k.toLowerCase() === HOST_API_HEADER) return Number(v) >= 2;
+  } catch {
+    // unreadable headers: an older Ether's answer
+  }
+  return false;
+}
+
+/** 1.3.1: a failure that may pass (a timeout, DMM failing or a cut page, a rate limit or the plugin's own budget). */
+function transient(f: Failure): boolean {
+  return f.why === "timeout" || f.why === "unavailable" || f.why === "rate";
+}
+
+/**
  * When the call must have answered: Ether's X-Ether-Deadline for it when it
  * sends one (whole seconds, never later than the real deadline), else the
  * route's deadline from the handler's first statement; less the return margin.
@@ -175,6 +210,103 @@ function withoutKey(feed: ParsedFeed, key: string): ParsedFeed {
   const has = (v: string | undefined) => v !== undefined && v.includes(key);
   const items = feed.items.filter((it) => !has(it.title) && !has(it.infoHash) && !has(it.cachedOn));
   return items.length === feed.items.length ? feed : { ...feed, items };
+}
+
+/** torznab.ts reads at most this much of a page (1.3.0); a longer one is never part of a flagged answer. */
+const PREFIX_MAX_CHARS = 4 * 1024 * 1024;
+
+const sameItem = (a: FeedItem, b: FeedItem) =>
+  a.title === b.title && a.infoHash === b.infoHash && a.size === b.size && a.cachedOn === b.cachedOn;
+
+/**
+ * 1.3.1: one page's verdict for a flagged season answer, the only one
+ * `prefix` and the stored first page use. The page must be in the strict
+ * reader's language (strict.ts, with the offset asked for) with its one
+ * total, and torznab.ts must read the same total and the same items; a
+ * page cut short is bad. With `imdb` (the id looked up), an item naming
+ * another IMDb id (see idsNamed) makes the page
+ * bad. Then: "full" (exactly `limit` items, not past the total) or "last"
+ * (fewer, ending exactly at the total); anything else is "bad". `rows` are
+ * torznab.ts's; `total` is the strict reader's.
+ */
+export type PageVerdict = { kind: "bad"; reason: string } | { kind: "full" | "last"; rows: FeedItem[]; total: number };
+
+/** An IMDb id's number: "tt" and leading zeros dropped; undefined when it is not one. */
+const imdbNumber = (v: string): string | undefined => /^\s*(?:tt)?0*(\d{1,12})\s*$/i.exec(v)?.[1];
+
+/**
+ * Every IMDb id an item names, as written: imdb / imdbid torznab:attrs and
+ * child elements (the reader collects them), and the `{imdb-tt…}` tag of
+ * its title as 1.3.0 reads it, which 1.3.0 strips from the shown title
+ * (IMDB_SUFFIX, the same recogniser). A
+ * title holding `{imdb-` anywhere else, or more than once, gives a value
+ * that is no id, so the page is a gap (fail closed).
+ */
+function idsNamed(it: RawItem, title: string): string[] {
+  const tags = title.match(/\{imdb-/gi)?.length ?? 0;
+  if (tags === 0) return it.imdb;
+  const tag = tags === 1 ? IMDB_SUFFIX.exec(title) : null;
+  return [...it.imdb, tag ? (/tt\d+/i.exec(tag[0]) as RegExpExecArray)[0] : "{imdb-"];
+}
+
+export function pageVerdict(body: string | undefined, offset: number, limit: number, imdb?: string): PageVerdict {
+  const bad = (reason: string): PageVerdict => ({ kind: "bad", reason });
+  if (typeof body !== "string") return bad("no-feed");
+  if (body.length > PREFIX_MAX_CHARS) return bad("too-large");
+  const strict = strictCheck(body, offset);
+  if ("bad" in strict) return bad(strict.bad);
+  const n = strict.items.length;
+  if (strict.total === undefined) return bad("no-response");
+  const total = strict.total;
+  const read = parseTorznab(body);
+  if (read.total !== total) return bad("total-mismatch");
+  const rows = read.items;
+  if (rows.length !== n || rows.some((it, i) => !sameItem(it, strict.items[i]))) return bad("items-mismatch");
+  if (imdb !== undefined) {
+    const want = imdbNumber(imdb);
+    if (want === undefined || strict.raw.some((it, i) => idsNamed(it, rows[i].title).some((v) => imdbNumber(v) !== want))) return bad("other-title");
+  }
+  if (n === limit && offset + limit <= total) return { kind: "full", rows, total };
+  if (n < limit && offset + n === total) return { kind: "last", rows, total };
+  return bad(n < limit ? "short" : n > limit ? "over-limit" : "past-total");
+}
+
+/** A season page for `prefix`: where it starts, the limit asked, and DMM's body (unset for a failure). */
+export interface PrefixPage {
+  offset: number;
+  limit: number;
+  body?: string;
+}
+
+/**
+ * 1.3.1: the rows a season lookup cut short may answer, flagged. Pages in
+ * offset order from the first (or from a kept first page whose verdict
+ * passed); the first must be "full", and every page must carry the
+ * first page's total. A "full" page gives its rows and the run goes on; a
+ * "last" page gives its rows and ends it; anything else ends it
+ * before that page. Nothing after the first gap is read. The rows are
+ * without the key (as 1.3.0 keeps them).
+ */
+export function prefix(
+  pages: readonly PrefixPage[],
+  key: string,
+  kept?: { rows: FeedItem[]; total?: number; limit: number },
+  judge: (p: PrefixPage) => PageVerdict = (p) => pageVerdict(p.body, p.offset, p.limit),
+): FeedItem[] {
+  const rows: FeedItem[] = kept ? [...kept.rows] : [];
+  let total = kept?.total;
+  let at = kept ? kept.limit : 0;
+  for (const p of pages) {
+    if (p.offset !== at) break;
+    let v = judge(p);
+    if (v.kind !== "bad" && total !== undefined && v.total !== total) v = { kind: "bad", reason: "total-change" };
+    if (v.kind === "bad" || (at === 0 && v.kind !== "full")) break;
+    total = v.total;
+    rows.push(...withoutKey({ items: v.rows }, key).items);
+    if (v.kind !== "full") break;
+    at += p.limit;
+  }
+  return rows;
 }
 
 /**
@@ -257,10 +389,29 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     end: number;
     /** The limiter's last refusal of a reservation for this lookup. */
     refused?: Refusal;
+    /** 1.3.1, a call from an Ether that reads the flag: what 1.3.0's flow passed through, for after its answer. */
+    trail?: Trail;
+  }
+
+  /**
+   * 1.3.1, marked calls: references 1.3.0's own flow leaves here as it goes
+   * (it reads nothing from them and does no work for them), used only after
+   * its answer is settled.
+   */
+  interface Trail {
+    /** Season pages this call fetched, by offset, with the host's answer and 1.3.0's reading of it. */
+    pages: Array<{ offset: number; limit: number; answer: Answer; got: { feed: ParsedFeed } | { fail: Failure } }>;
+    /** Where the last wave's pages start in `pages`. */
+    wave?: number;
+    /** The kept first page 1.3.0 started from. */
+    kept?: SeasonPage;
+    /** 1.3.0 ended after its first page (a wave that could not start or failed, not a miss). */
+    late?: boolean;
   }
 
   /** A sent request: DMM's answer, or the host's error for it. */
   type Answer = { res: { status: number; headers?: Record<string, string>; body?: string } } | { error: unknown };
+  const bodyOf = (a: Answer): string | undefined => ("res" in a ? a.res.body ?? "" : undefined);
 
   /** Season pages in this instance's memory (season.ts). */
   const seasons = new SeasonCache();
@@ -456,7 +607,9 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
    * is read whole when every page asked for arrived and the last one by
    * offset was not full, or the bound was reached. All or nothing: rows, or
    * why the season could not be read whole. Only a miss on the first page
-   * answers no rows.
+   * answers no rows. 1.3.1 (l.trail): only references are left on the
+   * trail, and `late` marks where 1.3.0 ends after its first page; the flag
+   * is decided after this returns (seasonAfter).
    */
   async function seasonLookup(l: Lookup, target: SearchTarget): Promise<{ rows: FeedItem[] } | { fail: Failure }> {
     const season = target.season as number;
@@ -473,6 +626,11 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     const unreserve = (adms: Array<{ at: number }>) => {
       for (const a of adms) limiter.complete("feed", a.at, 1, now()); // reserved, not sent
     };
+    /** 1.3.1: marks 1.3.0's ending after its first page; returns it unchanged. */
+    const late = (out: { fail: Failure }): { fail: Failure } => {
+      if (l.trail) l.trail.late = true;
+      return out;
+    };
 
     // The first page: kept (with its raw item count; without it a full page
     // cannot be told from a short one, so it is fetched again) or fetched.
@@ -484,6 +642,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     let complete = true;
     const kept = seasons.get(ck, now());
     if (kept?.raw !== undefined) {
+      if (l.trail) l.trail.kept = kept;
       rows = kept.rows;
       raw = kept.raw;
       limit = kept.limit;
@@ -518,12 +677,15 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
         return { fail: got.fail };
       }
       if (got.feed.wellFormed !== true) return cutOff();
+      if (l.trail) l.trail.pages.push({ offset: 0, limit, answer, got });
       problem = null;
       rows = got.feed.items;
       raw = got.feed.rawItems ?? rows.length;
       total = got.feed.total;
-      if (cacheable(got.feed)) seasons.put(ck, { rows, total, limit, raw }, now());
-      else complete = false;
+      if (cacheable(got.feed)) {
+        const entry = seasons.put(ck, { rows, total, limit, raw }, now());
+        if (l.trail) entry.first = answer;
+      } else complete = false;
     }
     rows = [...rows];
     /** DMM's raw items read, titled or not. */
@@ -541,16 +703,16 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       const upTo = Math.min(SEASON_MAX_ROWS, Math.max(next + PAGE_SIZE, total ?? 0));
       const offsets: number[] = [];
       for (let o = next; o < upTo; o += PAGE_SIZE) offsets.push(o);
-      if (l.end - now() < timing.secondPageMinLeftMs) return cut();
+      if (l.end - now() < timing.secondPageMinLeftMs) return late(cut());
       // Start the wave only if it leaves the reserve for episode and film lookups in this minute.
       let room: number;
       try {
         room = await limiter.feedRoom(l.ctx.ether, now(), l.s.feedPerMinute);
       } catch {
-        return { fail: { why: "unavailable", message: refusalText({ ok: false, reason: "kv" }) } };
+        return late({ fail: { why: "unavailable", message: refusalText({ ok: false, reason: "kv" }) } });
       }
       if (room - offsets.length < seasonReserve(l.s.feedPerMinute)) {
-        return { fail: { why: "rate", message: "A season search needs more of this minute's DMM feed limit than is left beside what episode and movie searches keep." } };
+        return late({ fail: { why: "rate", message: "A season search needs more of this minute's DMM feed limit than is left beside what episode and movie searches keep." } });
       }
       const adms: Array<{ at: number }> = [];
       for (let i = 0; i < offsets.length; i++) {
@@ -558,7 +720,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
         if (!adm) {
           unreserve(adms);
           const f = l.refused && refusalFailure(l.refused);
-          return f ? { fail: f } : { rows: [] };
+          return f ? late({ fail: f }) : { rows: [] };
         }
         adms.push(adm);
       }
@@ -567,7 +729,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       const timeoutMs = fetchCap(timing, l.end - now(), last + PAGE_SIZE < SEASON_MAX_ROWS);
       if ((timing.secondPageRecheck && l.end - now() < timing.secondPageMinLeftMs) || timeoutMs < MIN_FETCH_MS) {
         unreserve(adms);
-        return cut();
+        return late(cut());
       }
       const limits = offsets.map((o) => Math.min(PAGE_SIZE, SEASON_MAX_ROWS - o));
       const urls = offsets.map((o, i) => pageUrl(l.s.feedUrl, l.s.services, target, limits[i], o));
@@ -577,8 +739,11 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       // Every answer is read (each applies the pause it asks for); the first failure by offset answers.
       const feeds: ParsedFeed[] = [];
       let failed: Failure | undefined;
-      for (const a of answers) {
+      if (l.trail) l.trail.wave = l.trail.pages.length;
+      for (let i = 0; i < answers.length; i++) {
+        const a = answers[i];
         const got = await read(l, a);
+        if (l.trail) l.trail.pages.push({ offset: offsets[i], limit: limits[i], answer: a, got });
         if ("fail" in got) failed ??= got.fail;
         else if (got.feed.wellFormed !== true) failed ??= { why: "unavailable", message: "DMM's answer was cut off before the end of the feed." };
         else feeds.push(got.feed);
@@ -586,7 +751,8 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       if (failed) {
         note(failed.message);
         // A later page DMM no longer knows: the season could not be read whole.
-        return { fail: failed.why === "miss" ? { why: "unavailable", message: failed.message } : failed };
+        if (failed.why === "miss") return { fail: { why: "unavailable", message: failed.message } };
+        return late({ fail: failed });
       }
       problem = null;
       feeds.forEach((feed, i) => {
@@ -665,7 +831,10 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       if ("feed" in got) {
         worked = true;
         seasonRows = got.feed.items;
-        if (cacheable(got.feed)) seasons.put(ck, { rows: seasonRows, total: got.feed.total, limit: PAGE_SIZE, raw: got.feed.rawItems }, now());
+        if (cacheable(got.feed)) {
+          const entry = seasons.put(ck, { rows: seasonRows, total: got.feed.total, limit: PAGE_SIZE, raw: got.feed.rawItems }, now());
+          if (l.trail) entry.first = seasonAnswer;
+        }
       } else {
         failure ||= got.fail.message;
       }
@@ -673,6 +842,43 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     if (worked) problem = null;
     else if (failure) note(failure);
     if (seasonRows) fromSeason(seasonRows);
+  }
+
+  /** 1.3.1: a failure 1.3.0 had for a page the wave read (the cut-off page as 1.3.0 reads it), or none. */
+  const failureOf = (p: Trail["pages"][number]): Failure | undefined =>
+    "fail" in p.got ? p.got.fail : p.got.feed.wellFormed !== true ? { why: "unavailable", message: "DMM's answer was cut off before the end of the feed." } : undefined;
+
+  /**
+   * 1.3.1, a marked season lookup that 1.3.0 answers with an error, after
+   * that answer is settled: only where its lookup ended after its first page
+   * in a failure that may pass (`fail`), gives the answer that replaces its
+   * 503: a refused key or Ether's block in the same wave, then any other
+   * failure of it that will not pass (never flagged), else the flagged pick
+   * over `prefix` when it has a stream. Every page verdict (the kept first
+   * page's too, from the answer kept with it) is computed here and nowhere
+   * else; pages naming another IMDb id than `imdb` are gaps. Never throws:
+   * on any fault, undefined, which is 1.3.0's own answer.
+   */
+  function seasonAfter(l: Lookup, t: Trail, season: number, fail: Failure, imdb: string): StreamResponse | { fail: Failure } | undefined {
+    try {
+      const judge = (p: PrefixPage): PageVerdict => pageVerdict(p.body, p.offset, p.limit, imdb);
+      if (t.late !== true || !transient(fail)) return undefined;
+      const fails = t.wave === undefined ? [] : t.pages.slice(t.wave).map(failureOf);
+      const lasting = fails.find((f) => f?.why === "key" || f?.why === "block") ?? fails.find((f) => f !== undefined && !transient(f));
+      if (lasting) return { fail: lasting.why === "miss" ? { why: "unavailable", message: lasting.message } : lasting };
+      // A kept first page counts only when a marked call stored it (its answer is kept with it) and it is "full" now.
+      const k = t.kept;
+      const kept = k?.first !== undefined && judge({ offset: 0, limit: k.limit, body: bodyOf(k.first as Answer) }).kind === "full" ? { rows: k.rows, total: k.total, limit: k.limit } : undefined;
+      const pages: PrefixPage[] = t.pages.map((p) => ({ offset: p.offset, limit: p.limit, ...("fail" in p.got ? {} : { body: bodyOf(p.answer) }) }));
+      const rows = prefix(pages, l.key, kept, judge);
+      if (rows.length === 0) return undefined;
+      const set = new StreamSet(SEASON_MAX_ROWS, l.s.services);
+      new SeasonPick(set, season, l.s.resultCap).add(rows);
+      const streams = set.streams();
+      return streams.length > 0 ? { streams, incomplete: true } : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async function stream(type: string, idRaw: string, extra: Record<string, string>, ctx: PluginContext<DmmSettings>): Promise<StreamResponse> {
@@ -688,6 +894,7 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     const key = await sponsorKey(ctx);
     if (!key) return { streams: [] };
     const l: Lookup = { ctx, s, key, id: keyId(key), torbox: s.services.includes("tb"), end: searchEnd(timing, entry, deadlineAt(ctx)) };
+    if (opts.incompleteAnswers === true && hostReadsIncomplete(ctx)) l.trail = { pages: [] };
     const set = new StreamSet(s.resultCap, s.services);
     if (target.type === "series" && target.episode !== undefined && (target.season ?? 0) > 0) {
       await episodeLookup(l, target, set);
@@ -696,7 +903,10 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
       // drawer (1.3.0): the season read whole, or one error for all of it.
       const got = await seasonLookup(l, target);
       if ("fail" in got) {
-        const err = seasonError(got.fail);
+        // 1.3.1 (marked): decided only now, from the trail; undefined is 1.3.0's own answer.
+        const alt = l.trail ? seasonAfter(l, l.trail, target.season as number, got.fail, target.imdb) : undefined;
+        const err = alt && "streams" in alt ? undefined : seasonError(alt?.fail ?? got.fail);
+        if (alt && "streams" in alt) return alt;
         if (err) throw err;
         return { streams: [] };
       }
@@ -909,5 +1119,14 @@ export function createDmm(opts: DmmOptions): DmmPlugin {
     },
   });
 
-  return { instance, handle: (req) => instance.handle(req) };
+  if (!opts.incompleteAnswers) return { instance, handle: (req) => instance.handle(req) };
+  // 1.3.1: Ether's hostApiVersion reaches the routes as a header (HOST_API_HEADER); one sent by the caller is dropped.
+  const handle = (req: RawRequest): MaybePromise<RawResponse> => {
+    const v = (req as RawRequest & { hostApiVersion?: unknown }).hostApiVersion;
+    const headers: Record<string, string | string[]> = {};
+    for (const [k, val] of Object.entries(req.headers ?? {})) if (k.toLowerCase() !== HOST_API_HEADER) headers[k] = val;
+    if (typeof v === "number" && Number.isFinite(v)) headers[HOST_API_HEADER] = String(v);
+    return instance.handle({ ...req, headers });
+  };
+  return { instance, handle };
 }
